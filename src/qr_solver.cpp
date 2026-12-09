@@ -76,7 +76,7 @@ void WriteConvergenceRows(std::ofstream& out, const std::string& mode, const std
 
 void ApplyGivensLeft(Matrix& mat, const GivensRot& rot, size_t col_start) {
     const size_t cols = mat.GetCols();
-    for (size_t j = col_start; j < cols; ++j) {
+    for (size_t j = col_start; j < cols; ++j) { // col_start для оптимизации т.к. все что левее col уже 0
         const double upper = mat(rot.row_i, j);
         const double lower = mat(rot.row_j, j);
 
@@ -136,8 +136,8 @@ void PerformQrIteration(Matrix& mat_a, Matrix& mat_q, bool is_hessenberg) {
         const size_t last_row = is_hessenberg ? col + 1 : n - 1;
 
         for (size_t row = first_row; row <= last_row; ++row) {
-            const double upper = mat_a(col, col);
-            const double lower = mat_a(row, col);
+            const double upper = mat_a(col, col); // диагональный эоемент (опорный, его не зануляем)
+            const double lower = mat_a(row, col); // элемент который зануляем
 
             if (std::abs(upper) < EPS_ZERO && std::abs(lower) < EPS_ZERO) {
                 continue; // пара уже нулевая
@@ -161,19 +161,21 @@ QrSolverResult SolveQrEigen(const Matrix& src, bool use_hessenberg, double eps_s
     const size_t n = src.GetRows();
 
     Matrix mat_a = src;
-    Matrix mat_q = CreateIdentity(n);
+    Matrix mat_q = CreateIdentity(n); // Q, в ней накапливаются ВСЕ преобразования от A->H до H->R
+    // (в функциях которые реализуют вращения, тоже передается Q по ссылке чтобы мы могли ее менять)
+    // в итоге A = QAkQ^T (т.е. типо Q Lambda Q^T)
 
     const auto start = std::chrono::steady_clock::now();
 
     if (use_hessenberg) {
-        mat_a = ReduceToHessenberg(mat_a, mat_q);
+        mat_a = ReduceToHessenberg(mat_a, mat_q); // Q передается по ссылке чтобы ее можно было менять
     }
 
     double current = MaxSubdiagonal(mat_a);
     result.convergence_history.push_back(current);
 
     while (result.iterations < max_iters && current >= eps_stop) {
-        PerformQrIteration(mat_a, mat_q, use_hessenberg);
+        PerformQrIteration(mat_a, mat_q, use_hessenberg); // Q передается по ссылке тоже
         ++result.iterations;
 
         current = MaxSubdiagonal(mat_a);
@@ -185,22 +187,24 @@ QrSolverResult SolveQrEigen(const Matrix& src, bool use_hessenberg, double eps_s
 
     result.eigenvalues.resize(n);
     for (size_t i = 0; i != n; ++i) {
-        result.eigenvalues[i] = mat_a(i, i);
+        result.eigenvalues[i] = mat_a(i, i); // СЧ должны лежать на гл диаг после всех итераций
     }
-    result.eigenvectors = mat_q;
+
+    result.eigenvectors = mat_q; // столбцы матрицы Q = СВ матрицы A
     return result;
 }
 
 void EvaluateAccuracy(const Matrix& orig_a, const std::vector<double>& exact_evals, QrSolverResult& res) {
     const size_t n = res.eigenvalues.size();
 
-    // сортируем найденные СЧ по возрастанию и синхронно переставляем столбцы СВ
+    // сортируем индексы по возрастанию найденных СЧ, чтобы не потерять привязку к столбцам СВ
     std::vector<size_t> order(n);
-    std::iota(order.begin(), order.end(), size_t{0});
+    std::iota(order.begin(), order.end(), size_t{0}); // заполняем 0..n-1
     std::sort(order.begin(), order.end(), [&res](size_t left, size_t right) {
         return res.eigenvalues[left] < res.eigenvalues[right];
     });
 
+    // синхронно переставляем СЧ и соответствующие столбцы СВ по отсортированным индексам
     std::vector<double> sorted_evals(n, 0.0);
     Matrix sorted_vecs(n, n);
     for (size_t i = 0; i != n; ++i) {
@@ -210,6 +214,7 @@ void EvaluateAccuracy(const Matrix& orig_a, const std::vector<double>& exact_eva
         }
     }
 
+    // сортируем эталонные СЧ по возрастанию для сопоставления с найденными
     std::vector<double> sorted_exact = exact_evals;
     std::sort(sorted_exact.begin(), sorted_exact.end());
 
@@ -219,26 +224,30 @@ void EvaluateAccuracy(const Matrix& orig_a, const std::vector<double>& exact_eva
 
     const size_t pairs = sorted_exact.size() < n ? sorted_exact.size() : n;
     for (size_t i = 0; i != n; ++i) {
+        // абсолютная ошибка собственного числа
         res.stats[i].lambda_found = sorted_evals[i];
         res.stats[i].lambda_exact = (i < pairs) ? sorted_exact[i] : 0.0;
         res.stats[i].eval_error = std::abs(sorted_evals[i] - res.stats[i].lambda_exact);
 
-        // невязка считается по исходной матрице, а не по приведенной
+        // вытаскиваем i-й собственный вектор из столбца матрицы
         std::vector<double> vec(n, 0.0);
         for (size_t row = 0; row != n; ++row) {
             vec[row] = sorted_vecs(row, i);
         }
 
+        // невязка r_i = A * v_i - lambda_i * v_i считается по исходной матрице, а не по приведенной
         const std::vector<double> a_vec = orig_a.MultiplyVector(vec);
         std::vector<double> residual(n, 0.0);
         for (size_t row = 0; row != n; ++row) {
             residual[row] = a_vec[row] - sorted_evals[i] * vec[row];
         }
 
+        // относительная норма невязки ro_i = ||r_i||_2 / ||v_i||_2 (апостериорная оценка точности)
         const double vec_norm = VecNorm2(vec);
         res.stats[i].evec_residual = (vec_norm < EPS_ZERO) ? 0.0 : VecNorm2(residual) / vec_norm;
     }
 }
+
 
 void RunExperiment1(ExperimentConfig& cfg) {
     std::cout << "experiment 1 started\n";
@@ -356,4 +365,34 @@ void RunExperiment3(ExperimentConfig& cfg) {
 
     out.close();
     std::cout << "experiment 3 completed\n";
+}
+
+void ExportAnimationData(ExperimentConfig& cfg) {
+    constexpr size_t DIM = 10;
+    constexpr double EPS_STOP = 1e-12;
+    std::vector<double> exact(DIM);
+    for (size_t i = 0; i != DIM; ++i) exact[i] = double(i + 1);
+    const Matrix src = CreateSymmetricEigen(exact, cfg.gen);
+
+    auto dump = [&](bool hess, const std::string& path) {
+        std::ofstream out(path);
+        out << std::setprecision(10);
+        Matrix mat_a = src, mat_q = CreateIdentity(DIM);
+        if (hess) mat_a = ReduceToHessenberg(mat_a, mat_q);
+        auto save = [&](size_t it) {
+            for (size_t i = 0; i != DIM; ++i)
+                for (size_t j = 0; j != DIM; ++j)
+                    out << it << "," << i << "," << j << "," << std::abs(mat_a(i, j)) << "\n";
+        };
+        size_t it = 0;
+        double cur = MaxSubdiagonal(mat_a);
+        save(it);
+        while (it != QR_MAX_ITERS && !(cur < EPS_STOP)) {
+            PerformQrIteration(mat_a, mat_q, hess);
+            save(++it);
+            cur = MaxSubdiagonal(mat_a);
+        }
+    };
+    dump(false, cfg.csv_dir + "/anim_direct.csv");
+    dump(true, cfg.csv_dir + "/anim_hessenberg.csv");
 }

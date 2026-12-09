@@ -11,6 +11,7 @@ int main() {
     RunExperiment1(cfg);
     RunExperiment2(cfg);
     RunExperiment3(cfg);
+    ExportAnimationData(cfg);
 
     std::cout << "all experiments completed\n";
     return 0;

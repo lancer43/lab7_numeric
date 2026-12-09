@@ -91,3 +91,5 @@ void RunExperiment2(ExperimentConfig& cfg);
 // @brief сравнивает время работы алгоритма с Хессенбергом и без при росте размерности
 // @param cfg параметры запуска
 void RunExperiment3(ExperimentConfig& cfg);
+
+void ExportAnimationData(ExperimentConfig& cfg);

@@ -86,7 +86,7 @@ private:
     std::vector<double> data; // элементы матрицы по строкам
 };
 
-inline Matrix::Matrix(size_t rows, size_t cols) : rows(rows), cols(cols), data(rows * cols, 0.0) {}
+inline Matrix::Matrix(size_t r, size_t c) : rows(r), cols(c), data(r * c, 0.0) {}
 
 inline Matrix::Matrix(size_t n, const std::vector<double>& diag) : Matrix(n, n) {
     const size_t count = diag.size() < n ? diag.size() : n;
